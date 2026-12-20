@@ -17,7 +17,7 @@ use crate::tron_proto::{
     encode_raw_data, encode_transfer_contract, encode_trigger_smart_contract, RawDataParams,
 };
 use crate::types::{
-    Chain, CompilationMetadata, CompilationResult, CompileOptions, FeeMode, PreparedTransaction,
+    CompilationMetadata, CompilationResult, CompileOptions, FeeMode, PreparedTransaction,
     TronBlockHeader, TxType,
 };
 
@@ -27,8 +27,8 @@ const EXPIRATION_MS: u64 = 10 * 60 * 60 * 1000;
 /// Byte length of the decoded Tron address (`0x41` prefix + 20-byte hash).
 const TRON_ADDRESS_LEN: usize = 21;
 
-/// Number of bytes from the start of `TronBlockHeader::h` (after hex decode)
-/// used to derive `refBlockHash`. The slice `[8..16]` is taken.
+/// Byte range of `TronBlockHeader::block_id` (after hex decode) used to
+/// derive `refBlockHash`. The slice `[8..16]` is taken.
 const REF_BLOCK_HASH_START: usize = 8;
 const REF_BLOCK_HASH_END: usize = 16;
 
@@ -41,16 +41,16 @@ pub fn compile_tron(
     prepared: &PreparedTransaction,
     options: CompileOptions,
 ) -> Result<CompilationResult, TxCompilerError> {
-    let header = prepared.fee.rp.as_ref().ok_or_else(|| {
+    let header = prepared.fee.tron_block_header.as_ref().ok_or_else(|| {
         TxCompilerError::new(
             TxCompilerErrorCode::InvalidBlockHeader,
-            "Tron transactions require the block header at 'fee.rp'",
+            "Tron transactions require the block header at 'fee.tronBlockHeader'",
         )
     })?;
 
     let (ref_block_bytes, ref_block_hash) = derive_block_ref(header)?;
     let (contract, contract_type) = build_contract(prepared)?;
-    let fee_limit = parse_fee_limit(prepared.fee.el.as_deref())?;
+    let fee_limit = parse_fee_limit(prepared.fee.tron_fee_limit.as_deref())?;
 
     // Tron transaction timestamps are creation-time, not block-time.
     // `expiration` is derived from the same base so `timestamp` and
@@ -81,7 +81,7 @@ pub fn compile_tron(
     let hash = hasher.finalize();
 
     Ok(CompilationResult {
-        chain: Chain::Tron,
+        chain: prepared.chain.clone(),
         unsigned_tx: format!("0x{}", hex::encode(&raw_data)),
         tx_hash: format!("0x{}", hex::encode(hash)),
         metadata: CompilationMetadata {
@@ -100,51 +100,51 @@ pub fn compile_tron(
 /// - `refBlockBytes`: the low 16 bits of the block number, big-endian.
 /// - `refBlockHash`: bytes `[8..16]` of the block ID hash.
 fn derive_block_ref(header: &TronBlockHeader) -> Result<([u8; 2], [u8; 8]), TxCompilerError> {
-    // `validate` enforces `h.len() == 64` (32 bytes). This is the
+    // `validate` enforces `block_id.len() == 64` (32 bytes). This is the
     // canonical Tron block-ID width; anything else is rejected.
     // We re-check defensively so that a `TronBlockHeader` constructed
     // outside `validate` (e.g. direct serde deserialise) cannot reach
-    // the `h_bytes[8..16]` slice with a short buffer.
-    if header.h.len() != 64 {
+    // the `block_id_bytes[8..16]` slice with a short buffer.
+    if header.block_id.len() != 64 {
         return Err(TxCompilerError::new(
             TxCompilerErrorCode::InvalidBlockHeader,
-            "Block ID (h) must be exactly 64 hex characters (32 bytes)",
+            "Block ID (blockId) must be exactly 64 hex characters (32 bytes)",
         ));
     }
 
-    let h_bytes = hex::decode(&header.h).map_err(|_| {
+    let block_id_bytes = hex::decode(&header.block_id).map_err(|_| {
         TxCompilerError::new(
             TxCompilerErrorCode::InvalidBlockHeader,
-            "Block ID (h) must be valid hex",
+            "Block ID (blockId) must be valid hex",
         )
     })?;
     debug_assert_eq!(
-        h_bytes.len(),
+        block_id_bytes.len(),
         32,
         "64 hex chars always decode to 32 bytes when hex::decode succeeds"
     );
 
-    // `header.n & 0xffff` is always in 0..=u16::MAX, so `try_from`
+    // `header.number & 0xffff` is always in 0..=u16::MAX, so `try_from`
     // is infallible; inline the expression to keep the block body
     // short and name-scoped to the result.
-    let ref_block_bytes: [u8; 2] = u16::try_from(header.n & 0xffff)
+    let ref_block_bytes: [u8; 2] = u16::try_from(header.number & 0xffff)
         .expect("mask to 16 bits always fits in u16")
         .to_be_bytes();
     let mut ref_block_hash = [0_u8; 8];
-    ref_block_hash.copy_from_slice(&h_bytes[REF_BLOCK_HASH_START..REF_BLOCK_HASH_END]);
+    ref_block_hash.copy_from_slice(&block_id_bytes[REF_BLOCK_HASH_START..REF_BLOCK_HASH_END]);
 
     Ok((ref_block_bytes, ref_block_hash))
 }
 
-/// Parse `fee.el` (Tron energy fee limit in SUN) into an optional `u64`.
-/// Returns `Ok(None)` when the caller omitted the field.
-fn parse_fee_limit(el: Option<&str>) -> Result<Option<u64>, TxCompilerError> {
-    el.map_or(Ok(None), |s| {
+/// Parse `fee.tronFeeLimit` (Tron fee limit in SUN) into an optional
+/// `u64`. Returns `Ok(None)` when the caller omitted the field.
+fn parse_fee_limit(fee_limit: Option<&str>) -> Result<Option<u64>, TxCompilerError> {
+    fee_limit.map_or(Ok(None), |s| {
         s.parse::<u64>().map(Some).map_err(|_| {
             TxCompilerError::with_details(
                 TxCompilerErrorCode::InvalidAmount,
-                "Tron fee.el does not fit in u64",
-                serde_json::json!({ "field": "el", "value": s }),
+                "Tron fee.tronFeeLimit does not fit in u64",
+                serde_json::json!({ "field": "tronFeeLimit", "value": s }),
             )
         })
     })
@@ -157,11 +157,11 @@ fn build_contract(prepared: &PreparedTransaction) -> Result<(Vec<u8>, u8), TxCom
     match prepared.tx_type {
         TxType::TransferNative => {
             let to = tron_address_to_bytes(&prepared.to)?;
-            let amount = prepared.value_wei.parse::<u64>().map_err(|_| {
+            let amount = prepared.value.parse::<u64>().map_err(|_| {
                 TxCompilerError::with_details(
                     TxCompilerErrorCode::InvalidAmount,
-                    "Tron native amount does not fit in u64",
-                    serde_json::json!({ "field": "valueWei", "value": prepared.value_wei }),
+                    "Tron native value does not fit in u64",
+                    serde_json::json!({ "field": "value", "value": prepared.value }),
                 )
             })?;
             Ok((
@@ -177,7 +177,7 @@ fn build_contract(prepared: &PreparedTransaction) -> Result<(Vec<u8>, u8), TxCom
                 )
             })?;
             let token_bytes = tron_address_to_bytes(token)?;
-            let data = build_trc20_transfer_data(&prepared.to, &prepared.value_wei)?;
+            let data = build_trc20_transfer_data(&prepared.to, &prepared.value)?;
             Ok((
                 encode_trigger_smart_contract(&from, &token_bytes, &data),
                 TRON_CONTRACT_TYPE_TRIGGER_SMART,

@@ -13,11 +13,11 @@ use std::fmt;
 pub enum TxCompilerErrorCode {
     /// The caller passed an input that failed top-level shape checks.
     InvalidPayload,
-    /// The chain identifier is not one this crate compiles.
+    /// The `chain` field is missing or is not a non-empty string.
     UnsupportedChain,
     /// The transaction type is not recognised.
     UnsupportedTxType,
-    /// The fee mode is not valid for the target chain.
+    /// The fee mode is not one this crate compiles.
     UnsupportedFeeMode,
     /// An address failed chain-specific validation.
     InvalidAddress,

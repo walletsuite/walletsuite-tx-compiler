@@ -4,21 +4,20 @@ use alloy_primitives::U256;
 
 use crate::constants::{ERC20_TRANSFER_CALLDATA_HEX_LEN, ERC20_TRANSFER_SELECTOR_HEX};
 use crate::error::{TxCompilerError, TxCompilerErrorCode};
-use crate::types::{
-    Chain, FeeMode, FeeParams, FeeReview, PreparedTransaction, TransactionReview, TxType,
-};
+use crate::types::{FeeMode, FeeParams, FeeReview, PreparedTransaction, TransactionReview, TxType};
 
 /// Produce a human-reviewable summary of `prepared`.
 ///
-/// For EVM token transfers the actual recipient and amount are decoded from
+/// For EVM token transfers the actual recipient and value are decoded from
 /// the calldata, so the review reflects what will execute on-chain rather
-/// than the raw envelope fields.
+/// than the raw envelope fields. `fee.mode` selects EVM or Tron, as in
+/// [`crate::compile`].
 pub fn review(prepared: &PreparedTransaction) -> Result<TransactionReview, TxCompilerError> {
-    let (recipient, amount) = match (prepared.tx_type, prepared.chain) {
-        (TxType::TransferNative, _) | (TxType::TransferToken, Chain::Tron) => {
-            (prepared.to.clone(), prepared.value_wei.clone())
+    let (recipient, value) = match (prepared.tx_type, prepared.fee.mode) {
+        (TxType::TransferNative, _) | (TxType::TransferToken, FeeMode::Tron) => {
+            (prepared.to.clone(), prepared.value.clone())
         }
-        (TxType::TransferToken, Chain::Ethereum) => {
+        (TxType::TransferToken, FeeMode::Eip1559 | FeeMode::Legacy) => {
             let data = prepared.data.as_deref().ok_or_else(|| {
                 TxCompilerError::new(
                     TxCompilerErrorCode::InvalidCalldata,
@@ -30,11 +29,11 @@ pub fn review(prepared: &PreparedTransaction) -> Result<TransactionReview, TxCom
     };
 
     Ok(TransactionReview {
-        chain: prepared.chain,
+        chain: prepared.chain.clone(),
         tx_type: prepared.tx_type,
         from: prepared.from.clone(),
         recipient,
-        amount,
+        value,
         token_contract: prepared.token_contract.clone(),
         nonce: prepared.nonce.clone(),
         chain_id: prepared.chain_id,
@@ -144,13 +143,13 @@ fn build_fee_review(fee: &FeeParams) -> FeeReview {
         }
         FeeMode::Tron => FeeReview {
             mode: FeeMode::Tron,
-            estimated_max_cost: fee.el.clone(),
+            estimated_max_cost: fee.tron_fee_limit.clone(),
             gas_limit: None,
             gas_price: None,
             max_fee_per_gas: None,
             max_priority_fee_per_gas: None,
             base_fee_per_gas: None,
-            tron_fee_limit: fee.el.clone(),
+            tron_fee_limit: fee.tron_fee_limit.clone(),
         },
     }
 }

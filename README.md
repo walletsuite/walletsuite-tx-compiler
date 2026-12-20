@@ -10,10 +10,11 @@ Crate name: **`walletsuite-tx-compiler`**
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![MSRV](https://img.shields.io/badge/MSRV-1.91-orange.svg)](Cargo.toml)
 
-Deterministic transaction compilation for Ethereum (EVM) and Tron. Converts a
-canonical `PreparedTransaction` payload into the signing pre-image bytes
-and the corresponding pre-image digest a hardware wallet / HSM / signing
-service can sign. Output is byte-exact and stable across versions; every
+Deterministic transaction compilation for EVM networks and Tron. Reads the
+`data` object of the WalletSuite API v1 `POST /api/v1/txs/prepare-sign`
+answer as the API returns it, and produces the signing pre-image bytes, the
+pre-image digest a hardware wallet / HSM / signing service can sign, and a
+review in the same field names. Output is byte-exact and stable across versions; every
 fixture case in [`tests/fixtures/canonical.json`](tests/fixtures/canonical.json)
 is verified on every CI run.
 
@@ -26,7 +27,7 @@ is verified on every CI run.
   is treated as a hard regression by CI.
 - **No surprises at the boundary.** Payloads are validated against the
   full canonical invariant set (address shape, safe integer ranges,
-  mode-specific fee fields, EIP-155 chain-id, Tron block header, ERC-20
+  mode-specific fee fields, EIP-155 chain ID, Tron block header, ERC-20
   calldata selector with the 20-byte embedded recipient, 0x41 Tron
   address prefix) before any irreversible work runs.
 - **Pure library.** Does not sign, broadcast, fetch nonces, or read
@@ -40,23 +41,64 @@ is verified on every CI run.
   and `cargo` lint groups enabled.
 - **Small dependency surface.** [`alloy-consensus`](https://docs.rs/alloy-consensus)
   for EVM RLP + signature hashing, [`bs58`](https://docs.rs/bs58) for
-  Tron base58check, [`sha2`](https://docs.rs/sha2) for Tron hashing, and
-  a hand-rolled protobuf encoder for `Transaction.raw_data`.
+  Tron base58check, [`sha2`](https://docs.rs/sha2) for Tron hashing,
+  [`time`](https://docs.rs/time) for RFC 3339 timestamps, and a
+  hand-rolled protobuf encoder for `Transaction.raw_data`.
 
 ## Supported transaction shapes
 
-| Chain    | Intent              | Envelope                        |
-|----------|---------------------|----------------------------------|
-| EVM      | `TRANSFER_NATIVE`   | EIP-1559 (type 2) or legacy EIP-155 |
-| EVM      | `TRANSFER_TOKEN`    | ERC-20 `transfer(address,uint256)`  |
-| Tron     | `TRANSFER_NATIVE`   | `TransferContract` (type 1)         |
-| Tron     | `TRANSFER_TOKEN`    | `TriggerSmartContract` (type 31), TRC-20 `transfer` |
+`fee.mode` selects the encoder. `chain` is the network id (`ethereum`,
+`base`, `arbitrum`, `optimism`, `polygon`, `bsc`, `tron`, …); it is
+carried through to the review and the compilation result and does not
+change the bytes. EVM networks are told apart by `chainId`.
+
+| `fee.mode`          | Intent              | Envelope                        |
+|---------------------|---------------------|----------------------------------|
+| `EIP1559`, `LEGACY` | `TRANSFER_NATIVE`   | EIP-1559 (type 2) or legacy EIP-155 |
+| `EIP1559`, `LEGACY` | `TRANSFER_TOKEN`    | ERC-20 `transfer(address,uint256)`  |
+| `TRON`              | `TRANSFER_NATIVE`   | `TransferContract` (type 1)         |
+| `TRON`              | `TRANSFER_TOKEN`    | `TriggerSmartContract` (type 31), TRC-20 `transfer` |
+
+## Input
+
+The `data` object of the prepare-sign answer, unchanged. A field without a
+value is left out; unknown fields are ignored. Amounts, nonces and fees are
+integer strings in the smallest unit.
+
+| Field | Required | Notes |
+|-------|----------|-------|
+| `chain` | yes | Network id, any non-empty string |
+| `txType` | yes | `TRANSFER_NATIVE` or `TRANSFER_TOKEN` |
+| `from`, `to` | yes | For EVM token transfers `to` is the token contract |
+| `value` | yes | `"0"` for EVM token transfers |
+| `data` | EVM token transfers | ERC-20 `transfer` calldata |
+| `tokenContract` | token transfers | |
+| `nonce` | EVM | |
+| `chainId` | EVM | Positive integer |
+| `fee.mode` | yes | `EIP1559`, `LEGACY` or `TRON` |
+| `fee.gasLimit` | EVM | |
+| `fee.maxFeePerGas`, `fee.maxPriorityFeePerGas` | `EIP1559` | `fee.baseFeePerGas` is optional |
+| `fee.gasPrice` | `LEGACY` | `fee.maxFeePerGas` is used when `gasPrice` is absent |
+| `fee.tronFeeLimit` | no | Tron fee limit in SUN |
+| `fee.tronBlockHeader` | `TRON` | `blockId`, `number`, `timestamp`, `version`; `parentHash`, `txTrieRoot`, `witnessAddress` are optional |
+
+`fee.tronBlockHeader.timestamp` is an RFC 3339 date-time with an offset,
+such as `"2026-12-01T10:00:00Z"` or `"2026-12-01T12:00:00+02:00"`.
+
+## Review
+
+`review()` returns the same names:
+`{ chain, txType, from, recipient, value, tokenContract?, nonce?, chainId?, fee }`,
+where `fee` is `{ mode, estimatedMaxCost?, gasLimit?, gasPrice?,
+maxFeePerGas?, maxPriorityFeePerGas?, baseFeePerGas?, tronFeeLimit? }`.
+For EVM token transfers `recipient` and `value` are decoded from the
+calldata. A field without a value is left out of the JSON.
 
 ## Install
 
 ```toml
 [dependencies]
-walletsuite-tx-compiler = "0.1"
+walletsuite-tx-compiler = "0.2"
 ```
 
 ## Usage
@@ -65,13 +107,14 @@ walletsuite-tx-compiler = "0.1"
 use walletsuite_tx_compiler::{compile, review, validate, CompileOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // The `data` object of the prepare-sign answer.
     let raw: serde_json::Value = serde_json::from_str(r#"{
-        "chain": "ethereum",
-        "chainId": 1,
+        "chain": "base",
+        "chainId": 8453,
         "txType": "TRANSFER_NATIVE",
         "from": "0x1111111111111111111111111111111111111111",
         "to":   "0x2222222222222222222222222222222222222222",
-        "valueWei": "1000000000000000000",
+        "value": "1000000000000000000",
         "nonce": "0",
         "fee": {
             "mode": "EIP1559",
@@ -143,8 +186,8 @@ fixture in the same PR — otherwise CI will block the merge.
 - This crate does **not** manage keys, sign transactions, fetch nonces, or
   broadcast. Pair it with a signer (hardware wallet, HSM, signing service)
   and a node client.
-- Chains other than Ethereum (EVM-compatible) and Tron are out of scope
-  for this release.
+- Chains other than EVM networks and Tron are out of scope for this
+  release.
 
 ## Development
 
