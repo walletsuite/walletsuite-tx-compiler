@@ -1,29 +1,21 @@
 //! Input and output types for the transaction compiler.
 //!
-//! The serde layout is the canonical JSON shape of a `WalletSuite`
-//! `PrepareSignResponseDto` so downstream consumers share on-the-wire
-//! vocabulary.
+//! The serde layout of [`PreparedTransaction`] is the `data` object of the
+//! `WalletSuite` API v1 `POST /api/v1/txs/prepare-sign` answer, and
+//! [`TransactionReview`] uses the same field names. Fields without a value
+//! are left out of the JSON, never written as `null`.
 //!
 //! All public structs and enums are marked `#[non_exhaustive]` so that
-//! future additions (new chains, new tx types, new fee fields) do not
+//! future additions (new tx types, new fee modes, new fee fields) do not
 //! force a major version bump. Downstream code must construct these
 //! types via serde (`serde_json::from_value`) rather than struct
 //! literals, and must use `_ => ...` when matching on enums.
 
 use serde::{Deserialize, Serialize};
 
-/// Supported chain families.
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-#[non_exhaustive]
-pub enum Chain {
-    /// Ethereum and EVM-compatible chains (BSC, Polygon, Arbitrum, …).
-    Ethereum,
-    /// The Tron mainnet or testnets.
-    Tron,
-}
-
-/// Fee calculation mode carried by a prepared transaction.
+/// Fee calculation mode carried by a prepared transaction. It selects the
+/// encoder: `EIP1559` and `LEGACY` build an EVM transaction, `TRON` builds
+/// a Tron transaction.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum FeeMode {
@@ -63,43 +55,43 @@ pub enum TxType {
     TransferToken,
 }
 
-/// Tron block-header reference used for replay protection and
-/// `Transaction.raw_data` construction.
-///
-/// Field names match the Tron block-header JSON wire format verbatim so
-/// payloads round-trip without remapping. See the Tron protocol
-/// documentation for the authoritative schema.
+/// Tron block header from `fee.tronBlockHeader`, used for replay
+/// protection and `Transaction.raw_data` construction.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct TronBlockHeader {
-    /// `h` — block hash (hex string, no `0x` prefix). Used to derive the
-    /// `refBlockHash` field of `Transaction.raw_data`.
-    pub h: String,
-    /// `n` — block number. The low 16 bits become `refBlockBytes` in
+    /// Block ID (64 hex characters, no `0x` prefix). Bytes `[8..16]`
+    /// become `refBlockHash` in `Transaction.raw_data`.
+    pub block_id: String,
+    /// Block number. The low 16 bits become `refBlockBytes` in
     /// `Transaction.raw_data`.
-    pub n: u64,
-    /// `t` — block timestamp in milliseconds since the Unix epoch.
-    pub t: u64,
-    /// `p` — parent block hash (informational, not used in compilation).
+    pub number: u64,
+    /// Block timestamp in milliseconds since the Unix epoch. In JSON it is
+    /// an RFC 3339 date-time with an offset, such as
+    /// `"2026-12-01T10:00:00Z"`.
+    #[serde(with = "crate::timestamp::rfc3339_millis")]
+    pub timestamp: u64,
+    /// Parent block hash. Not used in compilation.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub p: Option<String>,
-    /// `r` — transaction trie root (informational).
+    pub parent_hash: Option<String>,
+    /// Transaction trie root. Not used in compilation.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub r: Option<String>,
-    /// `w` — witness (block producer) address (informational).
+    pub tx_trie_root: Option<String>,
+    /// Witness (block producer) address. Not used in compilation.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub w: Option<String>,
-    /// `v` — protocol version.
-    pub v: u32,
+    pub witness_address: Option<String>,
+    /// Block version.
+    pub version: u32,
 }
 
-/// Mode-discriminated fee parameters. Exactly one of the three
-/// mode-specific subsets is populated; the others are `None`.
+/// Mode-discriminated fee parameters. Only the fields of the active mode
+/// are read.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct FeeParams {
-    /// Active fee mode (discriminator for the rest of this struct).
+    /// Active fee mode. It selects the encoder.
     pub mode: FeeMode,
     /// Gas unit limit (EVM only, both EIP-1559 and LEGACY).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -116,26 +108,26 @@ pub struct FeeParams {
     /// Gas price in wei (LEGACY only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gas_price: Option<String>,
-    /// `el` — Tron energy fee limit in SUN (Tron only, optional).
-    /// Field name mirrors the wire-format short key.
+    /// Tron fee limit in SUN (Tron only, optional).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub el: Option<String>,
-    /// `rp` — Tron reference-point block header used for replay
-    /// protection and `Transaction.raw_data` construction. Required on
-    /// the Tron path; field name mirrors the wire-format short key.
+    pub tron_fee_limit: Option<String>,
+    /// Tron block header (required on the Tron path).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub rp: Option<TronBlockHeader>,
+    pub tron_block_header: Option<TronBlockHeader>,
 }
 
-/// Canonical prepared transaction payload from the `WalletSuite`
-/// prepare-sign API.
+/// Prepared transaction: the `data` object of the `WalletSuite` API v1
+/// `POST /api/v1/txs/prepare-sign` answer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct PreparedTransaction {
-    /// Target chain family.
-    pub chain: Chain,
-    /// Chain ID (EVM only, `None` for Tron).
+    /// Network id, such as `ethereum`, `base`, `bsc` or `tron`. It is
+    /// carried through to the review and the compilation result; the
+    /// encoder is selected by `fee.mode`.
+    pub chain: String,
+    /// Chain ID (EVM only).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub chain_id: Option<i64>,
     /// Sender address.
     pub from: String,
@@ -144,15 +136,18 @@ pub struct PreparedTransaction {
     /// For EVM token transfers this equals `token_contract`; the real recipient
     /// lives inside `data`.
     pub to: String,
-    /// Amount in smallest units (wei / SUN) as a decimal string.
-    pub value_wei: String,
-    /// ABI-encoded calldata (EVM token transfers); `None` otherwise.
+    /// Amount in the smallest unit (wei / SUN) as a decimal string.
+    pub value: String,
+    /// ABI-encoded calldata (EVM token transfers).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<String>,
     /// Intent.
     pub tx_type: TxType,
     /// Token contract address (token transfers only).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub token_contract: Option<String>,
     /// Transaction nonce as a decimal string (EVM only).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub nonce: Option<String>,
     /// Fee parameters.
     pub fee: FeeParams,
@@ -174,8 +169,8 @@ pub struct PreparedTransaction {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct CompilationResult {
-    /// Chain the transaction was compiled for.
-    pub chain: Chain,
+    /// Network id from the input `chain`.
+    pub chain: String,
     /// Hex-encoded signing pre-image / raw-data bytes (`0x`-prefixed).
     /// See the struct-level docs for per-chain semantics.
     pub unsigned_tx: String,
@@ -207,26 +202,32 @@ pub struct CompilationMetadata {
     pub expiration: Option<u64>,
 }
 
-/// Human-reviewable representation of a transaction.
+/// Human-reviewable representation of a transaction. Field names follow
+/// the `WalletSuite` API v1 prepare-sign answer; fields without a value are
+/// left out of the JSON.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct TransactionReview {
-    /// Target chain family.
-    pub chain: Chain,
+    /// Network id from the input `chain`.
+    pub chain: String,
     /// Intent.
     pub tx_type: TxType,
     /// Sender address.
     pub from: String,
     /// Decoded recipient (from calldata for EVM token transfers).
     pub recipient: String,
-    /// Transfer amount in smallest units (decimal string).
-    pub amount: String,
+    /// Transfer amount in the smallest unit (decimal string). For EVM
+    /// token transfers it is decoded from the calldata.
+    pub value: String,
     /// Token contract (token transfers only).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub token_contract: Option<String>,
     /// Transaction nonce (EVM only).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub nonce: Option<String>,
     /// Chain ID (EVM only).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub chain_id: Option<i64>,
     /// Fee summary.
     pub fee: FeeReview,
@@ -239,10 +240,9 @@ pub struct TransactionReview {
 pub struct FeeReview {
     /// Active fee mode.
     pub mode: FeeMode,
-    /// Estimated maximum fee cost in smallest native units.
-    ///
-    /// `None` encodes JSON `null` when the estimate is unavailable (Tron
-    /// without a fee limit).
+    /// Estimated maximum fee cost in smallest native units. Left out when
+    /// there is no estimate (Tron without `tronFeeLimit`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub estimated_max_cost: Option<String>,
     /// Gas unit limit (EVM only).
     #[serde(skip_serializing_if = "Option::is_none")]

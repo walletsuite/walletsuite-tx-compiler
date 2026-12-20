@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "captured_at": "2026-04-17T15:15:46.118Z",
   "tron_fixed_now": 1710000060000,
   "cases": [
@@ -10,10 +10,8 @@
         "chainId": 1,
         "from": "0xd8da6bf26964af9d7eed9e03e53415d37aa96045",
         "to": "0x0000000000000000000000000000000000000001",
-        "valueWei": "1000000000000000000",
-        "data": null,
+        "value": "1000000000000000000",
         "txType": "TRANSFER_NATIVE",
-        "tokenContract": null,
         "nonce": "1649",
         "fee": {
           "mode": "EIP1559",
@@ -37,10 +35,55 @@
           "txType": "TRANSFER_NATIVE",
           "from": "0xd8da6bf26964af9d7eed9e03e53415d37aa96045",
           "recipient": "0x0000000000000000000000000000000000000001",
-          "amount": "1000000000000000000",
-          "tokenContract": null,
+          "value": "1000000000000000000",
           "nonce": "1649",
           "chainId": 1,
+          "fee": {
+            "mode": "EIP1559",
+            "estimatedMaxCost": "29559226661808",
+            "gasLimit": "24338",
+            "maxFeePerGas": "1214529816",
+            "maxPriorityFeePerGas": "1000000000",
+            "baseFeePerGas": "107264908"
+          }
+        }
+      }
+    },
+    {
+      "name": "evm_native_eip1559_base",
+      "input": {
+        "chain": "base",
+        "chainId": 8453,
+        "from": "0xd8da6bf26964af9d7eed9e03e53415d37aa96045",
+        "to": "0x0000000000000000000000000000000000000001",
+        "value": "1000000000000000000",
+        "txType": "TRANSFER_NATIVE",
+        "nonce": "1649",
+        "fee": {
+          "mode": "EIP1559",
+          "gasLimit": "24338",
+          "baseFeePerGas": "107264908",
+          "maxPriorityFeePerGas": "1000000000",
+          "maxFeePerGas": "1214529816"
+        }
+      },
+      "options": null,
+      "expected": {
+        "unsignedTx": "0x02f3822105820671843b9aca008448644118825f12940000000000000000000000000000000000000001880de0b6b3a764000080c0",
+        "txHash": "0xa60bc224c9f4c82d7288c7adf3196a879e2edae8062af7a9fbf37895b1a9fb85",
+        "metadata": {
+          "txType": "TRANSFER_NATIVE",
+          "feeMode": "EIP1559",
+          "evmTxType": 2
+        },
+        "review": {
+          "chain": "base",
+          "txType": "TRANSFER_NATIVE",
+          "from": "0xd8da6bf26964af9d7eed9e03e53415d37aa96045",
+          "recipient": "0x0000000000000000000000000000000000000001",
+          "value": "1000000000000000000",
+          "nonce": "1649",
+          "chainId": 8453,
           "fee": {
             "mode": "EIP1559",
             "estimatedMaxCost": "29559226661808",
@@ -59,7 +102,7 @@
         "chainId": 1,
         "from": "0xd8da6bf26964af9d7eed9e03e53415d37aa96045",
         "to": "0xdac17f958d2ee523a2206206994597c13d831ec7",
-        "valueWei": "0",
+        "value": "0",
         "data": "0xa9059cbb000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000f4240",
         "txType": "TRANSFER_TOKEN",
         "tokenContract": "0xdac17f958d2ee523a2206206994597c13d831ec7",
@@ -86,7 +129,7 @@
           "txType": "TRANSFER_TOKEN",
           "from": "0xd8da6bf26964af9d7eed9e03e53415d37aa96045",
           "recipient": "0x0000000000000000000000000000000000000001",
-          "amount": "1000000",
+          "value": "1000000",
           "tokenContract": "0xdac17f958d2ee523a2206206994597c13d831ec7",
           "nonce": "1649",
           "chainId": 1,
@@ -104,14 +147,12 @@
     {
       "name": "evm_native_legacy",
       "input": {
-        "chain": "ethereum",
+        "chain": "bsc",
         "chainId": 56,
         "from": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
         "to": "0x70997970c51812dc3a010c7d01b50e0d17dc79c8",
-        "valueWei": "500000000000000000",
-        "data": null,
+        "value": "500000000000000000",
         "txType": "TRANSFER_NATIVE",
-        "tokenContract": null,
         "nonce": "42",
         "fee": {
           "mode": "LEGACY",
@@ -129,12 +170,11 @@
           "evmTxType": 0
         },
         "review": {
-          "chain": "ethereum",
+          "chain": "bsc",
           "txType": "TRANSFER_NATIVE",
           "from": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
           "recipient": "0x70997970c51812dc3a010c7d01b50e0d17dc79c8",
-          "amount": "500000000000000000",
-          "tokenContract": null,
+          "value": "500000000000000000",
           "nonce": "42",
           "chainId": 56,
           "fee": {
@@ -150,25 +190,20 @@
       "name": "tron_native",
       "input": {
         "chain": "tron",
-        "chainId": null,
         "from": "41d8da6bf26964af9d7eed9e03e53415d37aa96045",
         "to": "410000000000000000000000000000000000000001",
-        "valueWei": "5000000",
-        "data": null,
+        "value": "5000000",
         "txType": "TRANSFER_NATIVE",
-        "tokenContract": null,
-        "nonce": null,
         "fee": {
           "mode": "TRON",
-          "el": null,
-          "rp": {
-            "h": "0000000003b8e4b2a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4",
-            "n": 62522546,
-            "t": 1710000000000,
-            "p": "0000000003b8e4b100000000000000000000000000000000000000000000000000000000",
-            "r": "aabbccdd",
-            "w": "41abcdef1234567890abcdef1234567890abcdef12",
-            "v": 30
+          "tronBlockHeader": {
+            "blockId": "0000000003b8e4b2a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4",
+            "number": 62522546,
+            "timestamp": "2024-03-09T16:00:00Z",
+            "parentHash": "0000000003b8e4b100000000000000000000000000000000000000000000000000000000",
+            "txTrieRoot": "aabbccdd",
+            "witnessAddress": "41abcdef1234567890abcdef1234567890abcdef12",
+            "version": 30
           }
         }
       },
@@ -189,13 +224,9 @@
           "txType": "TRANSFER_NATIVE",
           "from": "41d8da6bf26964af9d7eed9e03e53415d37aa96045",
           "recipient": "410000000000000000000000000000000000000001",
-          "amount": "5000000",
-          "tokenContract": null,
-          "nonce": null,
-          "chainId": null,
+          "value": "5000000",
           "fee": {
-            "mode": "TRON",
-            "estimatedMaxCost": null
+            "mode": "TRON"
           }
         }
       }
@@ -204,25 +235,22 @@
       "name": "tron_token",
       "input": {
         "chain": "tron",
-        "chainId": null,
         "from": "41d8da6bf26964af9d7eed9e03e53415d37aa96045",
         "to": "410000000000000000000000000000000000000001",
-        "valueWei": "1000000",
-        "data": null,
+        "value": "1000000",
         "txType": "TRANSFER_TOKEN",
         "tokenContract": "41a614f803b6fd780986a42c78ec9c7f77e6ded13c",
-        "nonce": null,
         "fee": {
           "mode": "TRON",
-          "el": "30000000",
-          "rp": {
-            "h": "0000000003b8e4b2a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4",
-            "n": 62522546,
-            "t": 1710000000000,
-            "p": "0000000003b8e4b100000000000000000000000000000000000000000000000000000000",
-            "r": "aabbccdd",
-            "w": "41abcdef1234567890abcdef1234567890abcdef12",
-            "v": 30
+          "tronFeeLimit": "30000000",
+          "tronBlockHeader": {
+            "blockId": "0000000003b8e4b2a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4",
+            "number": 62522546,
+            "timestamp": "2024-03-09T16:00:00Z",
+            "parentHash": "0000000003b8e4b100000000000000000000000000000000000000000000000000000000",
+            "txTrieRoot": "aabbccdd",
+            "witnessAddress": "41abcdef1234567890abcdef1234567890abcdef12",
+            "version": 30
           }
         }
       },
@@ -243,10 +271,8 @@
           "txType": "TRANSFER_TOKEN",
           "from": "41d8da6bf26964af9d7eed9e03e53415d37aa96045",
           "recipient": "410000000000000000000000000000000000000001",
-          "amount": "1000000",
+          "value": "1000000",
           "tokenContract": "41a614f803b6fd780986a42c78ec9c7f77e6ded13c",
-          "nonce": null,
-          "chainId": null,
           "fee": {
             "mode": "TRON",
             "estimatedMaxCost": "30000000",

@@ -1,24 +1,27 @@
-//! Runtime validation of raw prepared-transaction JSON into a typed
-//! [`PreparedTransaction`].
+//! Runtime validation of the `WalletSuite` API v1 prepare-sign `data`
+//! object into a typed [`PreparedTransaction`].
 //!
-//! The validator enforces the canonical `PreparedTransaction` invariants
-//! so any payload it accepts can be safely passed to `compile()` without
+//! The validator enforces the `PreparedTransaction` invariants so any
+//! payload it accepts can be safely passed to `compile()` without
 //! triggering panics or partial encodes. Numeric fields that may arrive
-//! as JSON `number` are coerced to canonical decimal strings.
+//! as JSON `number` are coerced to canonical decimal strings. `fee.mode`
+//! selects the EVM or Tron rules. Unknown fields are ignored.
 
 use serde_json::{Map, Value};
 
 use crate::constants::{ERC20_TRANSFER_CALLDATA_HEX_LEN, ERC20_TRANSFER_SELECTOR_HEX};
 use crate::error::{TxCompilerError, TxCompilerErrorCode};
+use crate::timestamp::parse_rfc3339_millis;
 use crate::tron_address::tron_address_to_bytes;
-use crate::types::{Chain, FeeMode, FeeParams, PreparedTransaction, TronBlockHeader, TxType};
+use crate::types::{FeeMode, FeeParams, PreparedTransaction, TronBlockHeader, TxType};
 
 const EVM_ADDRESS_LEN: usize = 42;
 /// JavaScript safe integer ceiling (`2^53 − 1`), used for EVM nonce bounds.
 const MAX_SAFE_JS_INT: u64 = (1 << 53) - 1;
 /// Upper bound on the informational Tron block-header fields
-/// (`p` / `r` / `w`). 128 bytes comfortably covers any real hex hash
-/// or base58 address; anything longer is payload abuse.
+/// (`parentHash` / `txTrieRoot` / `witnessAddress`). 128 bytes comfortably
+/// covers any real hex hash or base58 address; anything longer is payload
+/// abuse.
 const MAX_INFO_FIELD_LEN: usize = 128;
 
 /// Validate an arbitrary JSON payload into a [`PreparedTransaction`].
@@ -34,25 +37,27 @@ pub fn validate(input: &Value) -> Result<PreparedTransaction, TxCompilerError> {
     let tx_type = require_tx_type(obj)?;
     let from = require_non_empty_string(obj, "from")?;
     let to = require_non_empty_string(obj, "to")?;
-    let value_wei = require_int_string(obj, "valueWei")?;
+    let value = require_int_string(obj, "value")?;
     let data = optional_string(obj, "data");
     let token_contract = optional_string(obj, "tokenContract");
     let chain_id = optional_number(obj, "chainId");
     let nonce = optional_int_string(obj, "nonce")?;
-    let fee = validate_fee(obj.get("fee"), chain)?;
+    let fee = validate_fee(obj.get("fee"))?;
+    let is_evm = matches!(fee.mode, FeeMode::Eip1559 | FeeMode::Legacy);
 
-    match chain {
-        Chain::Ethereum => validate_evm_fields(
+    if is_evm {
+        validate_evm_fields(
             chain_id,
             nonce.as_deref(),
             &from,
             &to,
             token_contract.as_deref(),
-        )?,
-        Chain::Tron => validate_tron_fields(&from, &to, token_contract.as_deref())?,
+        )?;
+    } else {
+        validate_tron_fields(&from, &to, token_contract.as_deref())?;
     }
 
-    if tx_type == TxType::TransferNative && chain == Chain::Ethereum {
+    if tx_type == TxType::TransferNative && is_evm {
         if let Some(ref d) = data {
             if !d.is_empty() && d != "0x" {
                 return Err(TxCompilerError::with_details(
@@ -72,8 +77,8 @@ pub fn validate(input: &Value) -> Result<PreparedTransaction, TxCompilerError> {
             )
         })?;
 
-        if chain == Chain::Ethereum {
-            validate_evm_token_transfer(data.as_deref(), &to, token, &value_wei)?;
+        if is_evm {
+            validate_evm_token_transfer(data.as_deref(), &to, token, &value)?;
         }
     }
 
@@ -82,7 +87,7 @@ pub fn validate(input: &Value) -> Result<PreparedTransaction, TxCompilerError> {
         chain_id,
         from,
         to,
-        value_wei,
+        value,
         data,
         tx_type,
         token_contract,
@@ -95,15 +100,13 @@ pub fn validate(input: &Value) -> Result<PreparedTransaction, TxCompilerError> {
 // Top-level enum helpers
 // ---------------------------------------------------------------------------
 
-fn require_chain(obj: &Map<String, Value>) -> Result<Chain, TxCompilerError> {
-    match obj.get("chain").and_then(Value::as_str) {
-        Some("ethereum") => Ok(Chain::Ethereum),
-        Some("tron") => Ok(Chain::Tron),
-        other => Err(TxCompilerError::new(
+fn require_chain(obj: &Map<String, Value>) -> Result<String, TxCompilerError> {
+    require_non_empty_string_with(obj, "chain", || {
+        TxCompilerError::new(
             TxCompilerErrorCode::UnsupportedChain,
-            format!("Invalid chain: {}", display_value(other)),
-        )),
-    }
+            "chain must be a non-empty string",
+        )
+    })
 }
 
 fn require_tx_type(obj: &Map<String, Value>) -> Result<TxType, TxCompilerError> {
@@ -230,7 +233,7 @@ fn validate_evm_token_transfer(
     data: Option<&str>,
     to: &str,
     token_contract: &str,
-    value_wei: &str,
+    value: &str,
 ) -> Result<(), TxCompilerError> {
     let data = match data {
         Some(d) if !d.is_empty() && d != "0x" => d,
@@ -300,11 +303,11 @@ fn validate_evm_token_transfer(
         ));
     }
 
-    if value_wei != "0" {
+    if value != "0" {
         return Err(TxCompilerError::with_details(
             TxCompilerErrorCode::InvalidPayload,
-            "EVM TRANSFER_TOKEN: valueWei must be 0",
-            serde_json::json!({ "valueWei": value_wei }),
+            "EVM TRANSFER_TOKEN: value must be 0",
+            serde_json::json!({ "value": value }),
         ));
     }
 
@@ -315,39 +318,20 @@ fn validate_evm_token_transfer(
 // Fee validation
 // ---------------------------------------------------------------------------
 
-fn validate_fee(raw: Option<&Value>, chain: Chain) -> Result<FeeParams, TxCompilerError> {
+fn validate_fee(raw: Option<&Value>) -> Result<FeeParams, TxCompilerError> {
     let obj = raw.and_then(Value::as_object).ok_or_else(|| {
         TxCompilerError::new(TxCompilerErrorCode::MissingFeeParams, "Missing fee object")
     })?;
 
     let mode = require_fee_mode(obj)?;
 
-    match (chain, mode) {
-        (Chain::Ethereum, FeeMode::Tron) => {
-            return Err(TxCompilerError::new(
-                TxCompilerErrorCode::UnsupportedFeeMode,
-                "Fee mode 'TRON' is not valid on Ethereum; use 'EIP1559' or 'LEGACY'",
-            ));
-        }
-        (Chain::Tron, FeeMode::Eip1559 | FeeMode::Legacy) => {
-            return Err(TxCompilerError::new(
-                TxCompilerErrorCode::UnsupportedFeeMode,
-                format!(
-                    "Fee mode '{}' is not valid on Tron; use 'TRON'",
-                    mode.as_str(),
-                ),
-            ));
-        }
-        _ => {}
-    }
-
     let gas_limit = optional_int_string(obj, "gasLimit")?;
     let base_fee_per_gas = optional_int_string(obj, "baseFeePerGas")?;
     let max_priority_fee_per_gas = optional_int_string(obj, "maxPriorityFeePerGas")?;
     let max_fee_per_gas = optional_int_string(obj, "maxFeePerGas")?;
     let gas_price = optional_int_string(obj, "gasPrice")?;
-    let el = optional_int_string(obj, "el")?;
-    let rp = optional_block_header(obj.get("rp"))?;
+    let tron_fee_limit = optional_int_string(obj, "tronFeeLimit")?;
+    let tron_block_header = optional_block_header(obj.get("tronBlockHeader"))?;
 
     match mode {
         FeeMode::Eip1559 => {
@@ -379,10 +363,10 @@ fn validate_fee(raw: Option<&Value>, chain: Chain) -> Result<FeeParams, TxCompil
             }
         }
         FeeMode::Tron => {
-            if rp.is_none() {
+            if tron_block_header.is_none() {
                 return Err(TxCompilerError::new(
                     TxCompilerErrorCode::InvalidBlockHeader,
-                    "Fee mode 'TRON' requires the block-header field 'fee.rp'",
+                    "Fee mode 'TRON' requires the block-header field 'fee.tronBlockHeader'",
                 ));
             }
         }
@@ -395,14 +379,11 @@ fn validate_fee(raw: Option<&Value>, chain: Chain) -> Result<FeeParams, TxCompil
         max_priority_fee_per_gas,
         max_fee_per_gas,
         gas_price,
-        el,
-        rp,
+        tron_fee_limit,
+        tron_block_header,
     })
 }
 
-// The single-letter field names (`h`, `n`, `t`, `v`, `p`, `r`, `w`) match
-// the Tron block-header wire format, so we preserve them verbatim.
-#[allow(clippy::many_single_char_names)]
 fn optional_block_header(raw: Option<&Value>) -> Result<Option<TronBlockHeader>, TxCompilerError> {
     let Some(value) = raw else { return Ok(None) };
     if value.is_null() {
@@ -416,50 +397,47 @@ fn optional_block_header(raw: Option<&Value>) -> Result<Option<TronBlockHeader>,
         )
     })?;
 
-    let h = require_non_empty_string_with(obj, "h", || {
+    let block_id = require_non_empty_string_with(obj, "blockId", || {
         TxCompilerError::new(
             TxCompilerErrorCode::InvalidBlockHeader,
-            "Block header is missing required field 'h' (block hash)",
+            "Block header is missing required field 'blockId'",
         )
     })?;
 
-    let n = require_positive_int(obj, "n")?;
-    let t = require_positive_int(obj, "t")?;
-    let v = require_non_neg_int(obj, "v")?;
+    let number = require_positive_int(obj, "number")?;
+    let timestamp = require_timestamp(obj, "timestamp")?;
+    let version = require_non_neg_int(obj, "version")?;
 
     // Tron block IDs are always exactly 32 bytes (64 hex chars).
     // Rejecting anything else here prevents crafted payloads from
     // driving `hex::decode` to allocate arbitrary amounts downstream.
-    if h.len() != 64 {
+    if block_id.len() != 64 {
         return Err(TxCompilerError::new(
             TxCompilerErrorCode::InvalidBlockHeader,
-            "Block ID (h) must be exactly 64 hex characters (32 bytes)",
+            "Block ID (blockId) must be exactly 64 hex characters (32 bytes)",
         ));
     }
-    if !is_hex(&h) {
+    if !is_hex(&block_id) {
         return Err(TxCompilerError::new(
             TxCompilerErrorCode::InvalidBlockHeader,
-            "Block ID (h) must contain only hex characters",
+            "Block ID (blockId) must contain only hex characters",
         ));
     }
 
-    // `p` (parent hash), `r` (tx trie root), `w` (witness address) are
-    // informational fields — not used in compilation, but stored on
-    // `PreparedTransaction` and surfaced in `review()`. Cap them at a
-    // conservative 128 chars (see `MAX_INFO_FIELD_LEN`) so a crafted
-    // payload cannot silently park a megabyte of data in process memory.
-    let p = optional_bounded_string(obj, "p", MAX_INFO_FIELD_LEN)?;
-    let r = optional_bounded_string(obj, "r", MAX_INFO_FIELD_LEN)?;
-    let w = optional_bounded_string(obj, "w", MAX_INFO_FIELD_LEN)?;
+    // `parentHash`, `txTrieRoot` and `witnessAddress` are not used in
+    // compilation. They are capped at `MAX_INFO_FIELD_LEN` characters.
+    let parent_hash = optional_bounded_string(obj, "parentHash", MAX_INFO_FIELD_LEN)?;
+    let tx_trie_root = optional_bounded_string(obj, "txTrieRoot", MAX_INFO_FIELD_LEN)?;
+    let witness_address = optional_bounded_string(obj, "witnessAddress", MAX_INFO_FIELD_LEN)?;
 
     Ok(Some(TronBlockHeader {
-        h,
-        n,
-        t,
-        p,
-        r,
-        w,
-        v,
+        block_id,
+        number,
+        timestamp,
+        parent_hash,
+        tx_trie_root,
+        witness_address,
+        version,
     }))
 }
 
@@ -591,6 +569,21 @@ fn require_positive_int(obj: &Map<String, Value>, field: &str) -> Result<u64, Tx
     v.as_u64().filter(|u| *u > 0).ok_or_else(invalid)
 }
 
+/// Read an RFC 3339 date-time with an offset as milliseconds since the
+/// Unix epoch. The instant must be after the epoch.
+fn require_timestamp(obj: &Map<String, Value>, field: &str) -> Result<u64, TxCompilerError> {
+    obj.get(field)
+        .and_then(Value::as_str)
+        .and_then(parse_rfc3339_millis)
+        .filter(|millis| *millis > 0)
+        .ok_or_else(|| {
+            TxCompilerError::new(
+                TxCompilerErrorCode::InvalidBlockHeader,
+                format!("{field} must be an RFC 3339 date-time with an offset, after 1970"),
+            )
+        })
+}
+
 fn require_non_neg_int(obj: &Map<String, Value>, field: &str) -> Result<u32, TxCompilerError> {
     let invalid = || {
         TxCompilerError::new(
@@ -667,10 +660,8 @@ mod tests {
             "chainId": 1,
             "from": "0xd8da6bf26964af9d7eed9e03e53415d37aa96045",
             "to": "0x0000000000000000000000000000000000000001",
-            "valueWei": "1000000000000000000",
-            "data": null,
+            "value": "1000000000000000000",
             "txType": "TRANSFER_NATIVE",
-            "tokenContract": null,
             "nonce": "1649",
             "fee": {
                 "mode": "EIP1559",
@@ -681,10 +672,29 @@ mod tests {
         })
     }
 
+    fn base_tron() -> Value {
+        serde_json::json!({
+            "chain": "tron",
+            "from": "41d8da6bf26964af9d7eed9e03e53415d37aa96045",
+            "to": "410000000000000000000000000000000000000001",
+            "value": "5000000",
+            "txType": "TRANSFER_NATIVE",
+            "fee": {
+                "mode": "TRON",
+                "tronBlockHeader": {
+                    "blockId": "0000000003b8e4b2a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4",
+                    "number": 62_522_546,
+                    "timestamp": "2024-03-09T16:00:00Z",
+                    "version": 30
+                }
+            }
+        })
+    }
+
     #[test]
     fn accepts_minimal_evm_payload() {
         let prepared = validate(&base_evm()).unwrap();
-        assert_eq!(prepared.chain, Chain::Ethereum);
+        assert_eq!(prepared.chain, "ethereum");
         assert_eq!(prepared.tx_type, TxType::TransferNative);
     }
 
@@ -695,9 +705,23 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_chain() {
+    fn accepts_any_chain_name() {
         let mut v = base_evm();
-        v["chain"] = Value::from("solana");
+        v["chain"] = Value::from("base");
+        v["chainId"] = Value::from(8453);
+        let prepared = validate(&v).unwrap();
+        assert_eq!(prepared.chain, "base");
+        assert_eq!(prepared.chain_id, Some(8453));
+    }
+
+    #[test]
+    fn rejects_missing_or_empty_chain() {
+        let mut v = base_evm();
+        v.as_object_mut().unwrap().remove("chain");
+        let err = validate(&v).unwrap_err();
+        assert_eq!(err.code, TxCompilerErrorCode::UnsupportedChain);
+
+        v["chain"] = Value::from("");
         let err = validate(&v).unwrap_err();
         assert_eq!(err.code, TxCompilerErrorCode::UnsupportedChain);
     }
@@ -711,9 +735,17 @@ mod tests {
     }
 
     #[test]
+    fn rejects_missing_chain_id_for_evm() {
+        let mut v = base_evm();
+        v.as_object_mut().unwrap().remove("chainId");
+        let err = validate(&v).unwrap_err();
+        assert_eq!(err.code, TxCompilerErrorCode::InvalidPayload);
+    }
+
+    #[test]
     fn rejects_missing_nonce_for_evm() {
         let mut v = base_evm();
-        v["nonce"] = Value::Null;
+        v.as_object_mut().unwrap().remove("nonce");
         let err = validate(&v).unwrap_err();
         assert_eq!(err.code, TxCompilerErrorCode::InvalidPayload);
     }
@@ -743,9 +775,17 @@ mod tests {
     }
 
     #[test]
-    fn rejects_tron_mode_for_evm() {
+    fn tron_fee_mode_selects_tron_rules() {
         let mut v = base_evm();
         v["fee"]["mode"] = Value::from("TRON");
+        let err = validate(&v).unwrap_err();
+        assert_eq!(err.code, TxCompilerErrorCode::InvalidBlockHeader);
+    }
+
+    #[test]
+    fn rejects_unknown_fee_mode() {
+        let mut v = base_evm();
+        v["fee"]["mode"] = Value::from("SOLANA");
         let err = validate(&v).unwrap_err();
         assert_eq!(err.code, TxCompilerErrorCode::UnsupportedFeeMode);
     }
@@ -774,7 +814,7 @@ mod tests {
     fn rejects_token_without_contract() {
         let mut v = base_evm();
         v["txType"] = Value::from("TRANSFER_TOKEN");
-        v["valueWei"] = Value::from("0");
+        v["value"] = Value::from("0");
         let err = validate(&v).unwrap_err();
         assert_eq!(err.code, TxCompilerErrorCode::InvalidPayload);
     }
@@ -783,7 +823,7 @@ mod tests {
     fn rejects_token_calldata_wrong_selector() {
         let mut v = base_evm();
         v["txType"] = Value::from("TRANSFER_TOKEN");
-        v["valueWei"] = Value::from("0");
+        v["value"] = Value::from("0");
         v["tokenContract"] = Value::from("0x0000000000000000000000000000000000000001");
         v["to"] = Value::from("0x0000000000000000000000000000000000000001");
         v["data"] = Value::from(format!("0x{}", "ab".repeat(68)));
@@ -793,28 +833,55 @@ mod tests {
 
     #[test]
     fn accepts_tron_native_payload() {
-        let payload = serde_json::json!({
-            "chain": "tron",
-            "chainId": null,
-            "from": "41d8da6bf26964af9d7eed9e03e53415d37aa96045",
-            "to": "410000000000000000000000000000000000000001",
-            "valueWei": "5000000",
-            "data": null,
-            "txType": "TRANSFER_NATIVE",
-            "tokenContract": null,
-            "nonce": null,
-            "fee": {
-                "mode": "TRON",
-                "rp": {
-                    "h": "0000000003b8e4b2a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4",
-                    "n": 62_522_546,
-                    "t": 1_710_000_000_000_u64,
-                    "v": 30
-                }
-            }
-        });
-        let prepared = validate(&payload).unwrap();
-        assert_eq!(prepared.chain, Chain::Tron);
+        let prepared = validate(&base_tron()).unwrap();
+        assert_eq!(prepared.chain, "tron");
+        assert_eq!(prepared.fee.mode, FeeMode::Tron);
+        assert!(prepared.fee.tron_fee_limit.is_none());
+        let header = prepared.fee.tron_block_header.unwrap();
+        assert_eq!(header.number, 62_522_546);
+        assert_eq!(header.timestamp, 1_710_000_000_000);
+        assert_eq!(header.version, 30);
+    }
+
+    #[test]
+    fn reads_tron_fee_limit() {
+        let mut v = base_tron();
+        v["fee"]["tronFeeLimit"] = Value::from("30000000");
+        let prepared = validate(&v).unwrap();
+        assert_eq!(prepared.fee.tron_fee_limit.as_deref(), Some("30000000"));
+    }
+
+    #[test]
+    fn reads_tron_timestamp_with_offset() {
+        let mut v = base_tron();
+        v["fee"]["tronBlockHeader"]["timestamp"] = Value::from("2024-03-09T18:00:00.250+02:00");
+        let prepared = validate(&v).unwrap();
+        let header = prepared.fee.tron_block_header.unwrap();
+        assert_eq!(header.timestamp, 1_710_000_000_250);
+    }
+
+    #[test]
+    fn rejects_tron_timestamp_that_is_not_rfc3339() {
+        for timestamp in [
+            Value::from("2024-03-09T16:00:00"),
+            Value::from("1969-12-31T23:59:59Z"),
+            Value::from("1970-01-01T00:00:00Z"),
+            Value::from(1_710_000_000_000_u64),
+        ] {
+            let mut v = base_tron();
+            v["fee"]["tronBlockHeader"]["timestamp"] = timestamp;
+            let err = validate(&v).unwrap_err();
+            assert_eq!(err.code, TxCompilerErrorCode::InvalidBlockHeader);
+        }
+    }
+
+    #[test]
+    fn rejects_tron_payload_without_block_header() {
+        let mut v = base_tron();
+        let header = v["fee"].as_object_mut().unwrap().remove("tronBlockHeader");
+        v["fee"]["rp"] = header.unwrap();
+        let err = validate(&v).unwrap_err();
+        assert_eq!(err.code, TxCompilerErrorCode::InvalidBlockHeader);
     }
 
     #[test]
@@ -826,28 +893,38 @@ mod tests {
     }
 
     #[test]
-    fn rejects_fractional_value_wei() {
+    fn rejects_missing_value() {
         let mut v = base_evm();
-        v["valueWei"] = serde_json::json!(1.5);
+        let value = v.as_object_mut().unwrap().remove("value");
+        v["valueWei"] = value.unwrap();
+        let err = validate(&v).unwrap_err();
+        assert_eq!(err.code, TxCompilerErrorCode::InvalidAmount);
+        assert_eq!(err.details.unwrap()["field"], "value");
+    }
+
+    #[test]
+    fn rejects_fractional_value() {
+        let mut v = base_evm();
+        v["value"] = serde_json::json!(1.5);
         let err = validate(&v).unwrap_err();
         assert_eq!(err.code, TxCompilerErrorCode::InvalidAmount);
     }
 
     #[test]
-    fn rejects_value_wei_as_large_float() {
+    fn rejects_value_as_large_float() {
         // A JSON number of `1e18` arrives as f64; rejecting prevents
         // silent precision loss for values that round under 2^53.
         let mut v = base_evm();
-        v["valueWei"] = serde_json::json!(1e18);
+        v["value"] = serde_json::json!(1e18);
         let err = validate(&v).unwrap_err();
         assert_eq!(err.code, TxCompilerErrorCode::InvalidAmount);
     }
 
     #[test]
-    fn rejects_value_wei_exceeding_u256_width() {
+    fn rejects_value_exceeding_u256_width() {
         // 79-digit decimal: one character past U256::MAX width.
         let mut v = base_evm();
-        v["valueWei"] = Value::from("1".to_string() + &"0".repeat(78));
+        v["value"] = Value::from("1".to_string() + &"0".repeat(78));
         let err = validate(&v).unwrap_err();
         assert_eq!(err.code, TxCompilerErrorCode::InvalidAmount);
     }
@@ -861,33 +938,25 @@ mod tests {
     }
 
     #[test]
+    fn ignores_unknown_fields() {
+        let mut v = base_evm();
+        v["unknownTopLevel"] = Value::from(1);
+        v["fee"]["unknownFeeField"] = Value::from("x");
+        let prepared = validate(&v).unwrap();
+        assert_eq!(prepared.chain, "ethereum");
+    }
+
+    #[test]
     fn rejects_tron_block_id_not_exactly_64_chars() {
-        let mut v = serde_json::json!({
-            "chain": "tron",
-            "chainId": null,
-            "from": "41d8da6bf26964af9d7eed9e03e53415d37aa96045",
-            "to": "410000000000000000000000000000000000000001",
-            "valueWei": "5000000",
-            "data": null,
-            "txType": "TRANSFER_NATIVE",
-            "tokenContract": null,
-            "nonce": null,
-            "fee": {
-                "mode": "TRON",
-                "rp": {
-                    // 63 hex chars (one short)
-                    "h": "0000000003b8e4b2a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f",
-                    "n": 62_522_546,
-                    "t": 1_710_000_000_000_u64,
-                    "v": 30
-                }
-            }
-        });
+        let mut v = base_tron();
+        // 63 hex chars (one short)
+        v["fee"]["tronBlockHeader"]["blockId"] =
+            Value::from("0000000003b8e4b2a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f");
         let err = validate(&v).unwrap_err();
         assert_eq!(err.code, TxCompilerErrorCode::InvalidBlockHeader);
 
         // 66 hex chars (two too many)
-        v["fee"]["rp"]["h"] =
+        v["fee"]["tronBlockHeader"]["blockId"] =
             Value::from("0000000003b8e4b2a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4aa");
         let err = validate(&v).unwrap_err();
         assert_eq!(err.code, TxCompilerErrorCode::InvalidBlockHeader);
@@ -902,7 +971,7 @@ mod tests {
         v["txType"] = Value::from("TRANSFER_TOKEN");
         v["tokenContract"] = Value::from("0x0000000000000000000000000000000000000001");
         v["to"] = Value::from("0x0000000000000000000000000000000000000001");
-        v["valueWei"] = Value::from("0");
+        v["value"] = Value::from("0");
         // selector + junk in high bytes of address word + valid address + amount
         let mut data = String::from("0xa9059cbb");
         data.push_str(&"ff".repeat(12)); // left pad: should be zero, is 0xff

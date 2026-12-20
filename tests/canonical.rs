@@ -1,9 +1,10 @@
 //! Byte-exact determinism tests against the pinned canonical fixture set.
 //!
-//! Every case in `tests/fixtures/canonical.json` declares an input payload
-//! and the exact `unsigned_tx`, `tx_hash`, `metadata`, and `review` outputs
-//! the compiler must produce for it. Any divergence is a hard failure so
-//! the compiler cannot drift silently across versions.
+//! Every case in `tests/fixtures/canonical.json` declares a `WalletSuite`
+//! API v1 prepare-sign input and the exact `unsigned_tx`, `tx_hash`,
+//! `metadata`, and `review` outputs the compiler must produce for it. Any
+//! divergence is a hard failure so the compiler cannot drift silently
+//! across versions.
 
 use serde::Deserialize;
 use walletsuite_tx_compiler::{compile, review, validate, CompileOptions};
@@ -66,6 +67,12 @@ fn all_cases_match_expected_output() {
         let review = review(&prepared)
             .unwrap_or_else(|err| panic!("case {}: review failed: {err}", case.name));
 
+        assert_eq!(
+            Some(result.chain.as_str()),
+            case.input["chain"].as_str(),
+            "case {}: chain mismatch",
+            case.name
+        );
         assert_eq!(
             result.unsigned_tx, case.expected.unsigned_tx,
             "case {}: unsigned_tx mismatch",

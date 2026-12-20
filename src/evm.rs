@@ -25,7 +25,7 @@ use alloy_primitives::{Address, Bytes, TxKind, B256, U256};
 
 use crate::constants::{EVM_TX_TYPE_EIP1559, EVM_TX_TYPE_LEGACY};
 use crate::error::{TxCompilerError, TxCompilerErrorCode};
-use crate::types::{Chain, CompilationMetadata, CompilationResult, FeeMode, PreparedTransaction};
+use crate::types::{CompilationMetadata, CompilationResult, FeeMode, PreparedTransaction};
 
 /// Shared EVM fields derived from a prepared transaction before the
 /// fee-mode branch picks its envelope.
@@ -51,13 +51,13 @@ pub fn compile_evm(prepared: &PreparedTransaction) -> Result<CompilationResult, 
         FeeMode::Tron => {
             return Err(TxCompilerError::new(
                 TxCompilerErrorCode::UnsupportedFeeMode,
-                "Fee mode 'TRON' is not valid on Ethereum; use 'EIP1559' or 'LEGACY'",
+                "Fee mode 'TRON' does not build an EVM transaction; use 'EIP1559' or 'LEGACY'",
             ));
         }
     };
 
     Ok(CompilationResult {
-        chain: Chain::Ethereum,
+        chain: prepared.chain.clone(),
         unsigned_tx: format!("0x{}", hex::encode(&bytes)),
         tx_hash: format!("0x{}", hex::encode(hash.as_slice())),
         metadata: CompilationMetadata {
@@ -91,7 +91,7 @@ fn derive_common(prepared: &PreparedTransaction) -> Result<EvmCommon, TxCompiler
     }
 
     let to = parse_address(&prepared.to, "to")?;
-    let value = parse_u256(&prepared.value_wei, "valueWei")?;
+    let value = parse_u256(&prepared.value, "value")?;
     let nonce_str = prepared.nonce.as_deref().ok_or_else(|| {
         TxCompilerError::new(
             TxCompilerErrorCode::InvalidPayload,
